@@ -22,3 +22,4 @@ iSpindel/__vm/
 pio/src/secrets.h
 /.idea/
 /Gemfile.lock
+pio/src/mysecrets.h

@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Device Dashboard — Firebase Realtime</title>
+<style>
+  :root{
+    --accent:#1e88e5;
+    --muted:#666;
+    --card:#fff;
+    --bg:#f4f7fb;
+  }
+  body{font-family:Inter,system-ui,Arial;margin:0;background:var(--bg);color:#111;}
+  header{background:linear-gradient(90deg,var(--accent),#2fb6ff);padding:12px 18px;color:white;display:flex;justify-content:space-between;align-items:center;}
+  header h1{margin:0;font-size:18px}
+  .container{display:grid;grid-template-columns:300px 1fr;gap:16px;padding:16px;max-width:1100px;margin:20px auto;}
+  .panel{background:var(--card);border-radius:8px;padding:12px;box-shadow:0 6px 20px rgba(16,24,40,0.06);}
+  .devices-list{max-height:70vh;overflow:auto}
+  .device-item{padding:10px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;}
+  .device-item:hover{background:#f1f7ff}
+  .device-item.active{background:#e8f3ff;border-left:4px solid var(--accent)}
+  .device-id{font-weight:600}
+  .muted{color:var(--muted);font-size:13px}
+  .panel h2{margin:0 0 8px 0;font-size:16px}
+  .kv{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed #eee;}
+  .controls{display:flex;gap:8px;align-items:center}
+  button{background:var(--accent);color:white;border:0;padding:8px 12px;border-radius:6px;cursor:pointer;transition:0.2s;}
+  button:hover{opacity:0.95;}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent);}
+  pre{white-space:pre-wrap;word-break:break-word}
+  .auth{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+  input[type="text"],input[type="password"],input[type="email"]{padding:8px;border-radius:6px;border:1px solid #ddd;}
+  .logs{max-height:50vh;overflow:auto}
+  .log-item{padding:8px;border-bottom:1px solid #f0f0f0}
+  .empty{color:var(--muted);padding:12px;text-align:center}
+  .data-header{display:flex;justify-content:space-between;align-items:center;margin:0 0 8px 0;}
+  .count-badge{background:var(--accent);color:white;border-radius:20px;padding:2px 10px;font-size:13px;font-weight:500;}
+  .device-btn { display:block; width:100%; background:#fff; border:1px solid #ccc; border-radius:6px; padding:8px 10px; margin-bottom:6px; cursor:pointer; text-align:left; transition:all 0.12s; }
+  .device-btn:hover{background:#f1f7ff;}
+  .device-btn.active{border-color:var(--accent);background:#e8f3ff;}
+  .auth-panel{display:flex;gap:8px;align-items:center;}
+  .auth-form{display:flex;gap:8px;align-items:center;}
+  .small{font-size:13px;color:var(--muted);}
+  .center{display:flex;align-items:center;justify-content:center;}
+  .full-width{width:100%;}
+  .note{font-size:13px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Realtime Devices Dashboard</h1>
+  <div id="authArea" class="auth"></div>
+</header>
+
+<div class="container">
+  <!-- Left: devices list -->
+  <div class="panel">
+    <h2>Devices</h2>
+    <div id="devices" class="devices-list">
+      <div class="empty">Loading devices...</div>
+    </div>
+  </div>
+
+  <!-- Right: details -->
+  <div class="panel" id="detailPanel">
+    <div id="noSelection" class="empty">Sign in to view devices</div>
+
+    <div id="deviceView" style="display:none">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div>
+          <div class="device-id" id="selDeviceId"></div>
+          <div class="muted" id="selDeviceSub"></div>
+        </div>
+        <div class="controls">
+          <button id="btnRefresh">Refresh</button>
+          <button id="btnShowLogs" class="ghost">Historical data</button>
+        </div>
+      </div>
+
+      <div id="realtimeData">
+        <div class="data-header">
+          <h3 style="margin:0">Realtime Data</h3>
+          <span id="dataCount" class="count-badge">0 values</span>
+        </div>
+        <div id="kvList"></div>
+      </div>
+
+      <div id="history" style="margin-top:12px;display:none">
+        <h3 style="margin:0 0 8px 0">Historical (logs)</h3>
+        <div id="logs" class="logs"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+/* -------------------------
+   Firebase SDK imports
+   using modular v9+ (ES modules)
+-------------------------- */
+import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js";
+import { getDatabase, ref, onValue, off, get, query, orderByKey, limitToLast } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js";
+import { 
+  getAuth, 
+  signInWithEmailAndPassword, 
+  createUserWithEmailAndPassword, 
+  signOut, 
+  onAuthStateChanged,
+  sendPasswordResetEmail
+} from "https://www.gstatic.com/firebasejs/9.22.1/firebase-auth.js";
+
+/* ---------------------------
+   🔧 ADD YOUR FIREBASE CONFIG
+   Replace the values below with your Firebase project's config.
+--------------------------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyCQBzHdnBmnSeJrtMzNfoKiewd8BUpswNE",
+  authDomain: "firmentation-sensor-db.firebaseapp.com",
+  databaseURL: "https://firmentation-sensor-db-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "firmentation-sensor-db",
+  storageBucket: "firmentation-sensor-db.appspot.com",
+  messagingSenderId: "SENDER_ID",
+  appId: "APP_ID"
+};
+
+/* Initialize Firebase */
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+const auth = getAuth(app);
+
+/* ---------------------------
+   DOM refs
+--------------------------- */
+const devicesEl = document.getElementById('devices');
+const kvList = document.getElementById('kvList');
+const noSelection = document.getElementById('noSelection');
+const deviceView = document.getElementById('deviceView');
+const selDeviceIdEl = document.getElementById('selDeviceId');
+const selDeviceSubEl = document.getElementById('selDeviceSub');
+const btnShowLogs = document.getElementById('btnShowLogs');
+const logsEl = document.getElementById('logs');
+const btnRefresh = document.getElementById('btnRefresh');
+const historyDiv = document.getElementById('history');
+const authArea = document.getElementById('authArea');
+const dataCountEl = document.getElementById('dataCount');
+
+let currentDeviceId = null;
+let deviceRef = null;
+const devicesRootRef = ref(db, '/Devices'); // top-level path for devices
+
+/* ---------------------------
+   AUTH UI and helpers
+--------------------------- */
+function renderAuthUI(user){
+  authArea.innerHTML = '';
+
+  if (user) {
+    // Signed in view
+    const left = document.createElement('div');
+    left.className = 'auth-panel';
+    const me = document.createElement('span');
+    me.textContent = user.email || user.uid;
+    me.className = 'small';
+    left.appendChild(me);
+
+    const btnSignOut = document.createElement('button');
+    btnSignOut.textContent = 'Sign out';
+    btnSignOut.onclick = async () => {
+      await signOut(auth);
+    };
+
+    const btnReset = document.createElement('button');
+    btnReset.textContent = 'Reset password';
+    btnReset.className = 'ghost';
+    btnReset.onclick = async () => {
+      const one = user.email;
+      if (!one) { alert('No email available for this user.'); return; }
+      try {
+        await sendPasswordResetEmail(auth, one);
+        alert('Password reset email sent to ' + one);
+      } catch (e) { alert('Error: ' + e.message); }
+    };
+
+    authArea.append(left, btnReset, btnSignOut);
+    return;
+  }
+
+  // Signed out view: small inline form (email/password), Sign in, Sign up, Forgot
+  const email = document.createElement('input');
+  email.type = 'email'; email.placeholder = 'Email'; email.style.width = '190px';
+
+  const pass = document.createElement('input');
+  pass.type = 'password'; pass.placeholder = 'Password'; pass.style.width = '150px';
+
+  const btnIn = document.createElement('button');
+  btnIn.textContent = 'Sign in';
+  btnIn.onclick = () => signIn(email.value, pass.value);
+
+  const btnUp = document.createElement('button');
+  btnUp.textContent = 'Sign up';
+  btnUp.className = 'ghost';
+  btnUp.onclick = () => signUp(email.value, pass.value);
+
+  const btnForgot = document.createElement('button');
+  btnForgot.textContent = 'Forgot';
+  btnForgot.className = 'ghost';
+  btnForgot.onclick = async () => {
+    const e = email.value;
+    if(!e){ alert('Enter email to reset password'); return; }
+    try { await sendPasswordResetEmail(auth, e); alert('Reset sent'); }
+    catch(err){ alert(err.message); }
+  };
+
+  // Demo credentials helper (optional)
+  const demo = document.createElement('button');
+  demo.textContent = 'Use demo';
+  demo.className = 'ghost';
+  demo.onclick = () => { email.value = 'demo@example.com'; pass.value = 'demo-pass'; };
+
+  authArea.append(email, pass, btnIn, btnUp, btnForgot, demo);
+}
+
+/* Auth actions */
+async function signIn(email, password){
+  if (!email || !password) { alert('Enter email and password'); return; }
+  try {
+    await signInWithEmailAndPassword(auth, email, password);
+  } catch (e) { alert('Sign-in failed: ' + e.message); }
+}
+async function signUp(email, password){
+  if (!email || !password) { alert('Enter email and password'); return; }
+  try {
+    await createUserWithEmailAndPassword(auth, email, password);
+    alert('Account created. You are signed in.');
+  } catch (e) { alert('Sign-up failed: ' + e.message); }
+}
+
+/* Listen to auth state changes */
+onAuthStateChanged(auth, user => {
+  renderAuthUI(user);
+  if (user) {
+    // user signed in -> start listening to devices
+    startDevicesListener();
+    // show device area (but require user to select)
+    noSelection.textContent = 'Select a device to see realtime data';
+    noSelection.style.display = '';
+    deviceView.style.display = 'none';
+  } else {
+    // signed out
+    stopDevicesListener();
+    clearDevicesList();
+    clearSelection();
+    noSelection.textContent = 'Sign in to view devices';
+    noSelection.style.display = '';
+    deviceView.style.display = 'none';
+  }
+});
+
+/* ---------------------------
+   Devices list + realtime UI
+--------------------------- */
+function clearDevicesList(){ devicesEl.innerHTML = '<div class="empty">No devices</div>'; }
+
+function startDevicesListener(){
+  clearDevicesList();
+  // realtime listener on /Devices
+  onValue(devicesRootRef, snapshot => renderDevices(snapshot.val()));
+}
+function stopDevicesListener(){
+  off(devicesRootRef);
+}
+
+function renderDevices(obj){
+  devicesEl.innerHTML = '';
+  if (!obj) { devicesEl.innerHTML = '<div class="empty">No devices found</div>'; return; }
+
+  // Sort keys for stable order
+  const entries = Object.entries(obj).sort((a,b)=> a[0].localeCompare(b[0]));
+  entries.forEach(([id, values])=>{
+    const item = document.createElement('div');
+    item.className = 'device-item';
+    item.dataset.id = id;
+    item.innerHTML = `
+      <div>
+        <div class="device-id">${id}</div>
+        <div class="muted">${values?.Temperature !== undefined ? 'T: '+values.Temperature+'°C' : ''}</div>
+      </div>
+      <div class="muted">${values?.Tilt !== undefined ? 'Tilt: '+values.Tilt+'°' : ''}</div>
+    `;
+    // clicking left column item also selects
+    item.onclick = () => {
+      // Select in left panel styling
+      document.querySelectorAll('.device-item').forEach(el => el.classList.toggle('active', el.dataset.id === id));
+      selectDevice(id);
+    };
+    devicesEl.appendChild(item);
+  });
+}
+
+/* Device selection (subscribe to single device's node and show breakdown) */
+function selectDevice(deviceId){
+  if (!auth.currentUser) { alert('Sign in to view device'); return; }
+  if (deviceRef) off(deviceRef);
+  currentDeviceId = deviceId;
+  deviceRef = ref(db, `/Devices/${deviceId}`);
+  selDeviceIdEl.textContent = deviceId;
+  selDeviceSubEl.textContent = 'Realtime updates below';
+  noSelection.style.display = 'none';
+  deviceView.style.display = '';
+  historyDiv.style.display = 'none';
+  logsEl.innerHTML = '';
+  // realtime listener for this device
+  onValue(deviceRef, snap => {
+    const val = snap.val();
+    // if the device node returns an object with nested device IDs, detect and show clickable IDs
+    renderRealtimeData(val);
+  });
+}
+
+/* Render realtime data area:
+   - if the value is an object representing multiple nested devices, show clickable device-id buttons
+   - else show breakdown of the device key/values
+*/
+function renderRealtimeData(data){
+  kvList.innerHTML = '';
+  if (!data) { kvList.innerHTML = '<div class="empty">No data available</div>'; dataCountEl.textContent = '0 values'; return; }
+
+  // If top-level keys look like device IDs (object with device_id fields), present buttons
+  const topKeys = Object.keys(data);
+  const looksLikeDeviceGroup = topKeys.length > 0 && topKeys.every(k => typeof data[k] === 'object' && (data[k].device_id || data[k].deviceId || data[k].id));
+  if (looksLikeDeviceGroup) {
+    kvList.innerHTML = '<div style="font-weight:600;margin-bottom:8px;">Select a device:</div>';
+    topKeys.forEach(k=>{
+      const btn = document.createElement('button');
+      btn.className = 'device-btn';
+      btn.textContent = k;
+      btn.onclick = () => {
+        document.querySelectorAll('.device-btn').forEach(b=>b.classList.remove('active'));
+        btn.classList.add('active');
+        renderDeviceBreakdown(k, data[k]);
+      };
+      kvList.appendChild(btn);
+    });
+    dataCountEl.textContent = `${topKeys.length} devices`;
+    return;
+  }
+
+  // Otherwise treat as a single device object
+  renderDeviceBreakdown(currentDeviceId, data);
+}
+
+/* show key/value breakdown for a single device object */
+function renderDeviceBreakdown(id, data){
+  kvList.innerHTML = '';
+  selDeviceIdEl.textContent = id;
+  selDeviceSubEl.textContent = 'Realtime data breakdown';
+
+  // friendly ordering: prefer known keys first
+  const preferOrder = ['device_id','deviceId','Temperature','Tilt','gravity','volt','Voltage','humidity','status','ts'];
+  const keys = Object.keys(data).sort((a,b)=>{
+    const ia = preferOrder.indexOf(a);
+    const ib = preferOrder.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1) ? 1 : (ib === -1 ? -1 : ia - ib);
+    return a.localeCompare(b);
+  });
+
+  keys.forEach(key=>{
+    const val = data[key];
+    const row = document.createElement('div');
+    row.className = 'kv';
+    const displayVal = (typeof val === 'object') ? `<pre style="margin:0">${JSON.stringify(val, null, 2)}</pre>` : escapeHtml(String(val));
+    row.innerHTML = `<div style="font-weight:600">${key}</div><div>${displayVal}</div>`;
+    kvList.appendChild(row);
+  });
+
+  dataCountEl.textContent = `${keys.length} value${keys.length !== 1 ? 's' : ''}`;
+}
+
+/* Utility: simple html escape for values */
+function escapeHtml(str){
+  return str.replace(/[&<>"'`]/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'})[s]);
+}
+
+/* Clear selection state */
+function clearSelection(){
+  currentDeviceId = null;
+  if (deviceRef) off(deviceRef);
+  kvList.innerHTML = '';
+  dataCountEl.textContent = '0 values';
+  selDeviceIdEl.textContent = '';
+  selDeviceSubEl.textContent = '';
+  historyDiv.style.display = 'none';
+  deviceView.style.display = 'none';
+  noSelection.style.display = '';
+  logsEl.innerHTML = '';
+}
+
+/* ---------------------------
+   Logs handling (unchanged)
+--------------------------- */
+btnShowLogs.onclick = async ()=>{
+  if (!currentDeviceId) return;
+  historyDiv.style.display = '';
+  logsEl.innerHTML = '<div class="empty">Loading logs...</div>';
+  try {
+    const logsRef = ref(db, `/logs/${currentDeviceId}`);
+    const q = query(logsRef, orderByKey(), limitToLast(50));
+    const snap = await get(q);
+    const data = snap.val();
+    renderLogs(data);
+  } catch (err) {
+    logsEl.innerHTML = `<div class="empty">Error loading logs: ${err.message}</div>`;
+  }
+};
+
+function renderLogs(logObj){
+  logsEl.innerHTML = '';
+  if (!logObj) { logsEl.innerHTML = '<div class="empty">No historical logs found</div>'; return; }
+  Object.entries(logObj).sort((a,b)=> b[0].localeCompare(a[0])).forEach(([key, entry])=>{
+    const node = document.createElement('div');
+    node.className = 'log-item';
+    const time = isFinite(Number(key)) ? new Date(Number(key)).toLocaleString() : key;
+    node.innerHTML = `<div style="font-weight:600">${time}</div><pre>${JSON.stringify(entry, null, 2)}</pre>`;
+    logsEl.appendChild(node);
+  });
+}
+
+/* Manual refresh button */
+btnRefresh.onclick = async ()=>{
+  if (!currentDeviceId) return;
+  try {
+    const snap = await get(ref(db, `/Devices/${currentDeviceId}`));
+    renderRealtimeData(snap.val());
+  } catch (err) { alert('Refresh error: ' + err.message); }
+};
+
+/* Init UI */
+renderAuthUI(null);
+
+</script>
+</body>
+</html>

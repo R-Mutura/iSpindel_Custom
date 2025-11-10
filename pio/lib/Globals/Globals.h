@@ -101,6 +101,9 @@ extern Ticker flasher;
 #define DTAWSIOTMQTT 14 //AWS
 #define DTHTTPS 15
 #define DTBRICKS 16
+//firebase addition
+#define DTFIREBASE 17
+
 
 // Number of seconds after reset during which a
 // subseqent reset will be considered a double reset.
@@ -157,6 +160,12 @@ struct iData
   bool hassio = false;
 #endif
   bool usehttps = false;
+
+  char fbApiKey[TKIDSIZE * 2];
+  char fbDatabaseURL[DNSSIZE];
+  char fbUserEmail[TKIDSIZE * 2];
+  char fbUserPass[DNSSIZE];
+  bool fbEnabled = false;
 };
 
 extern iData myData;

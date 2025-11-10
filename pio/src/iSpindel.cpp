@@ -6,6 +6,7 @@ All rights reserverd by S.Lang <universam@web.de>
 **************************************************************/
 
 // includes go here
+
 #include "Globals.h"
 #include "MPUOffset.h"
 #include <PubSubClient.h>
@@ -26,6 +27,21 @@ All rights reserverd by S.Lang <universam@web.de>
 #include <ESP8266WiFi.h> //https://github.com/esp8266/Arduino
 #include <FS.h>          //this needs to be first
 #include <LittleFS.h>
+
+//addition of firebase configurations
+#include "firebase_client_support_functions.hpp"
+//static allocation of json document memory
+StaticJsonDocument<2048> doc; 
+
+int firebase_Flag = 0; //global flag to show if firebase is activated or not
+sensorData sensorDataRTDB;//datastoreage struct for use in firebase sending functions
+//FIREBASE JSON FUNCTIONALITY IS IMPLEMENTED HERE
+
+
+
+
+
+
 // !DEBUG 1
 
 // definitions go here
@@ -37,8 +53,10 @@ Ticker flasher;
 RunningMedian samples = RunningMedian(MEDIANROUNDSMAX);
 DoubleResetDetector drd(DRD_TIMEOUT, DRD_ADDRESS);
 
+//prototype of functions
 int detectTempSensor(const uint8_t pins[]);
 bool testAccel();
+void FBgetSensorData_local();
 
 bool shouldSaveConfig = false;
 
@@ -134,9 +152,12 @@ bool readConfig()
       }
       else
       {
-        size_t size = configFile.size();
-        DynamicJsonDocument doc(size * 3);
+        // size_t size = configFile.size();
+        // DynamicJsonDocument doc(size * 3);
+        doc.clear();
         DeserializationError error = deserializeJson(doc, configFile);
+        if (error == DeserializationError::NoMemory)  Serial.println("Increase StaticJsonDocument capacity!");
+
         if (error)
         {
           CONSOLE(F("deserializeJson() failed: "));
@@ -193,6 +214,21 @@ bool readConfig()
               myData.Offset[i] = doc["Offset"][i];
             }
           }
+          //get all the firebase configuration data stored in the config file
+          if (doc.containsKey("fbApiKey"))
+              strcpy(myData.fbApiKey, doc["fbApiKey"]);
+          if (doc.containsKey("fbDatabaseURL"))
+              strcpy(myData.fbDatabaseURL, doc["fbDatabaseURL"]);
+          if (doc.containsKey("fbUserEmail"))
+              strcpy(myData.fbUserEmail, doc["fbUserEmail"]);
+          if (doc.containsKey("fbUserPass"))
+              strcpy(myData.fbUserPass, doc["fbUserPass"]);
+          if (doc.containsKey("fbEnabled"))
+              myData.fbEnabled = doc["fbEnabled"];
+              firebase_Flag = myData.fbEnabled ? 1 : 0;
+              Serial.print("fbEnabled = "); 
+              Serial.println(myData.fbEnabled);
+              Serial.print(" firebase_Flag = ");Serial.println( firebase_Flag); 
 
           CONSOLELN(F("parsed config:"));
 #ifdef DEBUG
@@ -324,11 +360,10 @@ bool startConfiguration()
 
   WiFiManagerParameter custom_name("name", "iSpindel Name", htmlencode(myData.name).c_str(), TKIDSIZE);
   WiFiManagerParameter custom_sleep("sleep", "Update Interval (s)", String(myData.sleeptime).c_str(), 6, TYPE_NUMBER);
-  WiFiManagerParameter custom_token("token", "Token/ API key", htmlencode(myData.token).c_str(), TKIDSIZE * 2);
+  WiFiManagerParameter custom_token("token", "Token/ API key", htmlencode(myData.token).c_str(), TKIDSIZE * 3);
   WiFiManagerParameter custom_server("server", "Server Address", myData.server, DNSSIZE);
   WiFiManagerParameter custom_port("port", "Server Port", String(myData.port).c_str(), TKIDSIZE, TYPE_NUMBER);
-  WiFiManagerParameter custom_channel("channel", "Channelnumber", String(myData.channel).c_str(), TKIDSIZE,
-                                      TYPE_NUMBER);
+  WiFiManagerParameter custom_channel("channel", "Channelnumber", String(myData.channel).c_str(), TKIDSIZE, TYPE_NUMBER);
   WiFiManagerParameter custom_uri("uri", "Path / URI", myData.uri, DNSSIZE);
   WiFiManagerParameter custom_username("username", "Username", myData.username, TKIDSIZE);
   WiFiManagerParameter custom_password("password", "Password", myData.password, DNSSIZE);
@@ -340,6 +375,32 @@ bool startConfiguration()
 #endif
   WiFiManagerParameter custom_usehttps("usehttps", "Connect to server via HTTPS", "checked", TKIDSIZE,
                                        myData.usehttps ? TYPE_CHECKBOX_CHECKED : TYPE_CHECKBOX);
+ 
+  //ADDING FIREBASE PARAMETERS SUCH THAT THEY APPEAR IN THE CONFIGURATION FILE IN HTTP DISPLAY
+  WiFiManagerParameter custom_fb_section("<hr><label>Firebase Configuration</label>");
+  wifiManager.addParameter(&custom_fb_section);
+
+  WiFiManagerParameter custom_fb_enabled("fbEnabled", "Enable Firebase", "checked", TKIDSIZE,
+                                        myData.fbEnabled ? TYPE_CHECKBOX_CHECKED : TYPE_CHECKBOX);
+  
+  String fbKey = htmlencode(myData.fbApiKey); //so that this does not leave a dangling pointer in the heap/
+                                 
+  WiFiManagerParameter custom_fb_apikey("fbApiKey", "Firebase API Key", fbKey.c_str(), TKIDSIZE * 2);
+  WiFiManagerParameter custom_fb_dburl("fbDatabaseURL", "Firebase Database URL", htmlencode(myData.fbDatabaseURL).c_str(), DNSSIZE);
+  WiFiManagerParameter custom_fb_email("fbUserEmail", "Firebase User Email", htmlencode(myData.fbUserEmail).c_str(), TKIDSIZE);
+  WiFiManagerParameter custom_fb_pass("fbUserPass", "Firebase Password", htmlencode(myData.fbUserPass).c_str(), DNSSIZE);
+
+  //ADD FIREBASE PARAMETERS AS SET
+  wifiManager.addParameter(&custom_fb_enabled);
+  wifiManager.addParameter(&custom_fb_apikey);
+  wifiManager.addParameter(&custom_fb_dburl);
+  wifiManager.addParameter(&custom_fb_email);
+  wifiManager.addParameter(&custom_fb_pass);
+  
+ 
+  //END OF FIREBASE ADDITIONS
+
+
   WiFiManagerParameter custom_vfact("vfact", "Battery conversion factor", String(myData.vfact).c_str(), 7, TYPE_NUMBER);
   WiFiManagerParameter tempscale_list(HTTP_TEMPSCALE_LIST);
   WiFiManagerParameter custom_tempscale("tempscale", "tempscale", String(myData.tempscale).c_str(), 5, TYPE_HIDDEN,
@@ -378,11 +439,10 @@ bool startConfiguration()
   wifiManager.addParameter(&custom_hassio);
 #endif
   wifiManager.addParameter(&custom_usehttps);
-  WiFiManagerParameter custom_polynom_lbl(
-      "<hr><label for=\"POLYN\">Gravity conversion<br/>ex. \"-0.00031*tilt^2+0.557*tilt-14.054\"</label>");
+  WiFiManagerParameter custom_polynom_lbl("<hr><label for=\"POLYN\">Gravity conversion<br/>ex. \"-0.00031*tilt^2+0.557*tilt-14.054\"</label>");
   wifiManager.addParameter(&custom_polynom_lbl);
-  WiFiManagerParameter custom_polynom("POLYN", "Polynominal", htmlencode(myData.polynominal).c_str(), 250,
-                                      WFM_NO_LABEL);
+  //todo: function causing parse 1 issues-> to be fixed later
+  WiFiManagerParameter custom_polynom("POLYN", "Polynominal", htmlencode("myData.polynominal").c_str(), 250,WFM_NO_LABEL);
   wifiManager.addParameter(&custom_polynom);
 
   wifiManager.setConfSSID(htmlencode(myData.ssid));
@@ -412,9 +472,18 @@ bool startConfiguration()
   myData.sleeptime = String(custom_sleep.getValue()).toInt();
 
   myData.api = String(custom_api.getValue()).toInt();
+
   myData.port = String(custom_port.getValue()).toInt();
   myData.channel = String(custom_channel.getValue()).toInt();
   myData.tempscale = String(custom_tempscale.getValue()).toInt();
+
+  //get firebasse values and strings/fields
+  myData.fbEnabled = String(custom_fb_enabled.getValue()) == "checked";
+  validateInput(custom_fb_apikey.getValue(), myData.fbApiKey);
+  validateInput(custom_fb_dburl.getValue(), myData.fbDatabaseURL);
+  validateInput(custom_fb_email.getValue(), myData.fbUserEmail);
+  validateInput(custom_fb_pass.getValue(), myData.fbUserPass);
+  //end of firebase inputs
 #if API_MQTT_HASSIO
   {
     auto hassio = myData.api == DTMQTT && String(custom_hassio.getValue()) == "checked";
@@ -497,7 +566,9 @@ bool saveConfig()
     }
   }
 
-  DynamicJsonDocument doc(2048);
+  // DynamicJsonDocument doc(2048);
+  doc.clear();
+// deserializeJson(configDoc, configFile);
 
   doc["Name"] = myData.name;
   doc["Token"] = myData.token;
@@ -523,6 +594,12 @@ bool saveConfig()
   doc["POLY"] = myData.polynominal;
   doc["SSID"] = WiFi.SSID();
   doc["PSK"] = WiFi.psk();
+  //ADD firebase configuration files to the json string
+  doc["fbApiKey"] = myData.fbApiKey;
+  doc["fbDatabaseURL"] = myData.fbDatabaseURL;
+  doc["fbUserEmail"] = myData.fbUserEmail;
+  doc["fbUserPass"] = myData.fbUserPass;
+  doc["fbEnabled"] = myData.fbEnabled;
 
   JsonArray array = doc.createNestedArray("Offset");
   for (auto &&i : myData.Offset)
@@ -554,7 +631,8 @@ bool saveConfig()
 
 bool processResponse(String response)
 {
-  DynamicJsonDocument doc(1024);
+  // DynamicJsonDocument doc(1024);
+   doc.clear();
 
   DeserializationError error = deserializeJson(doc, response);
   if (!error && doc.containsKey("interval"))
@@ -1199,7 +1277,7 @@ void flash()
     getAccSample();
   Tilt = calculateTilt();
   Temperatur = getTemperature(false);
-  Gravity = calculateGravity();
+  Gravity =  0.98;//calculateGravity(); //0.9;//
   requestTemp();
 }
 
@@ -1259,6 +1337,10 @@ void setup()
   bool validConf = readConfig();
   if (!validConf)
     CONSOLELN(F("\nERROR config corrupted"));
+    
+  
+    authenticateLoader();
+
   initDS18B20();
   initAccel();
 
@@ -1267,6 +1349,9 @@ void setup()
   // source: https://arduino-esp8266.readthedocs.io/en/latest/esp8266wifi/generic-class.html#persistent
   enableWiFiAtBootTime();
 #endif
+
+
+
 
   // decide whether we want configuration mode or normal mode
   if (shouldStartConfig(validConf))
@@ -1308,41 +1393,43 @@ void setup()
   }
   // to make sure we wake up with STA but AP
   WiFi.mode(WIFI_STA);
-  Volt = getBattery();
+  
   // we try to survive
   if (isSafeMode(Volt))
     WiFi.setOutputPower(0);
   else
     WiFi.setOutputPower(20.5);
+   //get_device id as mac
+   sensorDataRTDB.deviceMAC = getDeviceMACAddress();
+ FBgetSensorData_local(); //function that gets all the data
+  // Tilt = getTilt();
 
-  Tilt = getTilt();
+  // float accTemp = accelgyro.getTemperature() / 340.00 + 36.53;
+  // accelgyro.setSleepEnabled(true);
 
-  float accTemp = accelgyro.getTemperature() / 340.00 + 36.53;
-  accelgyro.setSleepEnabled(true);
+  // CONSOLE("x: ");
+  // CONSOLE(ax);
+  // CONSOLE(" y: ");
+  // CONSOLE(ay);
+  // CONSOLE(" z: ");
+  // CONSOLELN(az);
 
-  CONSOLE("x: ");
-  CONSOLE(ax);
-  CONSOLE(" y: ");
-  CONSOLE(ay);
-  CONSOLE(" z: ");
-  CONSOLELN(az);
+  // CONSOLE(F("Tilt: "));
+  // CONSOLELN(Tilt);
+  // CONSOLE("Tacc: ");
+  // CONSOLELN(accTemp);
+  // CONSOLE("Volt: ");
+  // CONSOLELN(Volt);
 
-  CONSOLE(F("Tilt: "));
-  CONSOLELN(Tilt);
-  CONSOLE("Tacc: ");
-  CONSOLELN(accTemp);
-  CONSOLE("Volt: ");
-  CONSOLELN(Volt);
+  // // call as late as possible since DS needs converge time
+  // Temperatur = getTemperature(true);
+  // CONSOLE("Temp: ");
+  // CONSOLELN(Temperatur);
 
-  // call as late as possible since DS needs converge time
-  Temperatur = getTemperature(true);
-  CONSOLE("Temp: ");
-  CONSOLELN(Temperatur);
-
-  // calc gravity on user defined polynominal
-  Gravity = calculateGravity();
-  CONSOLE(F("Gravity: "));
-  CONSOLELN(Gravity);
+  // // calc gravity on user defined polynominal
+  // Gravity = calculateGravity();//0.98;
+  // CONSOLE(F("Gravity: "));
+  // CONSOLELN(Gravity);
 
   if (WiFi.status() != WL_CONNECTED)
   {
@@ -1365,7 +1452,9 @@ void setup()
   {
     CONSOLE(F("IP: "));
     CONSOLELN(WiFi.localIP());
-    uploadData(myData.api);
+    if (firebase_Flag != 1) {
+      uploadData(myData.api); // this is called only if the firebase functionality is not present- then code runs as initially
+    }
   }
   else
   {
@@ -1377,16 +1466,82 @@ void setup()
       CONSOLE(F("   -> Failed to restore connection..."));
   }
 
-  // survive - 60min sleep time
-  if (isSafeMode(Volt))
-  {
-    myData.sleeptime = EMERGENCYSLEEP;
+  
+
+  
+  if (firebase_Flag) {
+    firebase_functionality_init();
+  }
+  //enforce sleep if the flag for firebase is not enabled.
+  if (firebase_Flag != 1) { //firbase is a flag to show firbase is activated or not if not then normal sleep
+    goodNight(myData.sleeptime); 
   }
 
-  goodNight(myData.sleeptime);
+  // survive - 60min sleep time
+  // if (isSafeMode(Volt))
+  // {
+  //   myData.sleeptime = EMERGENCYSLEEP;
+  // }
+
 }
 
 void loop()
 {
-  CONSOLELN(F("should never be here!"));
+  firebase_loop_task();
+
+  if ((ms == 0 || millis() - ms > 30000))
+  {
+    ms = millis();
+    FBgetSensorData_local();
+     getSensorData_and_send_to_firbaseRTDB(&sensorDataRTDB);//this returns an integer which we use either to go to sleep or remain active in the loop.
+  }
+  if(sleep_Flag == 1) 
+  {
+    goodNight(myData.sleeptime);
+  }
+  //only firebase functions run here and sellep aftert
+  //CONSOLELN(F("firebase running only!"));
+}
+
+void FBgetSensorData_local()
+{
+  //this is useful for the firebase-data structure hence my it is udes in its own function -yet is is still abe to be used in setup as the commented section
+  //without need for modification
+  Volt = getBattery();
+  if(firebase_Flag) sensorDataRTDB.Volt = Volt;//save the data to the relevant datastructure
+  Tilt = getTilt();
+  if(firebase_Flag) sensorDataRTDB.Tilt = Tilt;//save the data to the relevant datastructure
+
+  float accTemp = accelgyro.getTemperature() / 340.00 + 36.53;
+  // if(firebase_Flag == 1) sensorDataRTDB.Temperature = accTemp;//save the data to the relevant datastructure
+  accelgyro.setSleepEnabled(true);
+
+  CONSOLE("x: ");
+  CONSOLE(ax);
+  CONSOLE(" y: ");
+  CONSOLE(ay);
+  CONSOLE(" z: ");
+  CONSOLELN(az);
+
+  CONSOLE(F("Tilt: "));
+  CONSOLELN(Tilt);
+  CONSOLE("Tacc: ");
+  CONSOLELN(accTemp);
+  CONSOLE("Volt: ");
+  CONSOLELN(Volt);
+
+  // call as late as possible since DS needs converge time
+  Temperatur = getTemperature(true);
+  if(firebase_Flag) sensorDataRTDB.Temperature = Temperatur;
+  CONSOLE("Temp: ");
+  CONSOLELN(Temperatur);
+
+  // calc gravity on user defined polynominal
+  Gravity = 0.98;// calculateGravity();//0.98;
+  if(firebase_Flag) sensorDataRTDB.Gravity = Gravity;
+
+  CONSOLE(F("Gravity: "));
+  CONSOLELN(Gravity);
+
+
 }
